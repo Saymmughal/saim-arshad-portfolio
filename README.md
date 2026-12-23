@@ -1,4 +1,4 @@
-# Saim Portfolio Replica
+# Saim Arshad Portfolio
 
 Personal portfolio with a public site and admin panel.
 

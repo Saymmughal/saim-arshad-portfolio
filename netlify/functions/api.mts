@@ -58,7 +58,11 @@ async function requireAdmin(req: Request): Promise<{ supabase: SupabaseClient; u
 }
 
 function pathParts(url: URL): string[] {
-  return url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean)
+  return url.pathname
+    .replace(/^\/\.netlify\/functions\/api\/?/, '')
+    .replace(/^\/api\/?/, '')
+    .split('/')
+    .filter(Boolean)
 }
 
 async function readJson(req: Request): Promise<Json> {
