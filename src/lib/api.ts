@@ -3,11 +3,13 @@ import type {
   Certificate,
   ContactMessage,
   Experience,
+  ExperienceSummary,
   Profile,
   Project,
   Skill,
   Testimonial,
 } from '../types'
+import { beginRequest, endRequest } from './loading'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api'
 
@@ -22,6 +24,7 @@ function headers(isForm = false): HeadersInit {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<ApiResult<T>> {
+  beginRequest()
   try {
     const isForm = options.body instanceof FormData
     const response = await fetch(`${API_BASE}${path}`, {
@@ -42,6 +45,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<ApiR
     return { data: (payload.data ?? payload) as T, error: null }
   } catch (error) {
     return { data: null, error: error instanceof Error ? error : new Error('Network error') }
+  } finally {
+    endRequest()
   }
 }
 
@@ -63,6 +68,8 @@ export const api = {
     request<Project>(`/projects/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteProject: (id: string) => request<{ ok: boolean }>(`/projects/${id}`, { method: 'DELETE' }),
   getExperiences: () => request<Experience[]>('/experiences'),
+  getExperienceSummary: () =>
+    request<ExperienceSummary>('/experiences/summary'),
   createExperience: (body: Partial<Experience>) =>
     request<Experience>('/experiences', { method: 'POST', body: JSON.stringify(body) }),
   updateExperience: (id: string, body: Partial<Experience>) =>
@@ -98,6 +105,11 @@ export const api = {
     form.append('folder', folder)
     return request<{ url: string }>('/upload', { method: 'POST', body: form })
   },
+  uploadTestimonialImage: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<{ url: string }>('/testimonials/avatar', { method: 'POST', body: form })
+  },
   login: (email: string, password: string) =>
     request<{ token: string; user: { id: string; email: string } }>('/auth/login', {
       method: 'POST',
@@ -105,6 +117,23 @@ export const api = {
     }),
   logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => request<{ id: string; email: string }>('/auth/me'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+  forgotPassword: (email: string) =>
+    request<{ ok: boolean }>('/auth/forgot', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  recoverPassword: (accessToken: string, newPassword: string) =>
+    request<{ ok: boolean }>('/auth/recover', {
+      method: 'POST',
+      body: JSON.stringify({ access_token: accessToken, new_password: newPassword }),
+    }),
+  updateTestimonial: (id: string, body: Partial<Testimonial>) =>
+    request<Testimonial>(`/testimonials/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
 }
 
 export function formatMonthYear(value: string | null | undefined) {

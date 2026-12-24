@@ -24,6 +24,52 @@ function fail(message: string, status = 400) {
   )
 }
 
+function dbFail(error: { message: string; code?: string }) {
+  if (error.code === '23505') return fail('This record already exists.', 409)
+  return fail(error.message, 500)
+}
+
+function text(value: unknown) {
+  return String(value || '').trim()
+}
+
+const TESTIMONIAL_IMAGE_TYPES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+}
+
+function testimonialAvatarPrefix() {
+  return `${env('SUPABASE_URL')}/storage/v1/object/public/uploads/testimonials/`
+}
+
+function isStoredTestimonialAvatar(url: string) {
+  return !url || url.startsWith(testimonialAvatarPrefix())
+}
+
+function pick(body: Json, keys: string[]) {
+  const payload: Json = {}
+  for (const key of keys) {
+    if (key in body) payload[key] = body[key]
+  }
+  return payload
+}
+
+async function findDuplicate(
+  supabase: SupabaseClient,
+  table: string,
+  filters: Record<string, string>,
+  excludeId?: string,
+) {
+  let query = supabase.from(table).select('id')
+  for (const [column, value] of Object.entries(filters)) {
+    query = query.ilike(column, value)
+  }
+  if (excludeId) query = query.neq('id', excludeId)
+  const { data } = await query.limit(1)
+  return Boolean(data?.length)
+}
+
 function getSupabase(token?: string | null): SupabaseClient {
   const url = env('SUPABASE_URL')
   const key = env('SUPABASE_ANON_KEY')
@@ -73,6 +119,125 @@ async function readJson(req: Request): Promise<Json> {
   }
 }
 
+function sanitizeRecord(table: string, body: Json): Json {
+  if (table === 'skills') {
+    return {
+      name: text(body.name),
+      level: Number(body.level || 0),
+      category: body.category === 'soft' ? 'soft' : 'technical',
+      sort_order: Number(body.sort_order || 0),
+    }
+  }
+  if (table === 'projects') {
+    const technologies = Array.isArray(body.technologies)
+      ? body.technologies.map((item) => text(item)).filter(Boolean)
+      : text(body.technologies)
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+    return {
+      title: text(body.title),
+      description: text(body.description),
+      technologies,
+      image_url: text(body.image_url),
+      app_store_url: text(body.app_store_url),
+      play_store_url: text(body.play_store_url),
+      github_url: text(body.github_url),
+      featured: Boolean(body.featured),
+      sort_order: Number(body.sort_order || 0),
+    }
+  }
+  if (table === 'experiences') {
+    return {
+      type: body.type === 'education' ? 'education' : 'work',
+      title: text(body.title),
+      company: text(body.company),
+      location: text(body.location),
+      start_date: text(body.start_date) || null,
+      end_date: text(body.end_date) || null,
+      current: Boolean(body.current),
+      description: text(body.description),
+      sort_order: Number(body.sort_order || 0),
+    }
+  }
+  if (table === 'certificates') {
+    return {
+      title: text(body.title),
+      issuer: text(body.issuer),
+      issue_date: text(body.issue_date) || null,
+      credential_id: text(body.credential_id),
+      credential_url: text(body.credential_url),
+      image_url: text(body.image_url),
+      sort_order: Number(body.sort_order || 0),
+    }
+  }
+  if (table === 'testimonials') {
+    return {
+      name: text(body.name),
+      title: text(body.title),
+      company: text(body.company),
+      content: text(body.content),
+      rating: Number(body.rating || 5),
+      avatar_url: text(body.avatar_url),
+      status: text(body.status) || 'pending',
+    }
+  }
+  return body
+}
+
+async function duplicateMessage(
+  supabase: SupabaseClient,
+  table: string,
+  payload: Json,
+  excludeId?: string,
+) {
+  if (table === 'skills') {
+    const exists = await findDuplicate(
+      supabase,
+      'skills',
+      { name: text(payload.name), category: text(payload.category) },
+      excludeId,
+    )
+    return exists ? 'A skill with this name and category already exists.' : ''
+  }
+  if (table === 'projects') {
+    const exists = await findDuplicate(supabase, 'projects', { title: text(payload.title) }, excludeId)
+    return exists ? 'A project with this title already exists.' : ''
+  }
+  if (table === 'experiences') {
+    let query = supabase
+      .from('experiences')
+      .select('id')
+      .eq('type', text(payload.type) || 'work')
+      .ilike('title', text(payload.title))
+      .ilike('company', text(payload.company))
+    if (excludeId) query = query.neq('id', excludeId)
+    const { data } = await query.limit(1)
+    return data?.length ? 'This experience or education entry already exists.' : ''
+  }
+  if (table === 'certificates') {
+    let query = supabase
+      .from('certificates')
+      .select('id')
+      .ilike('title', text(payload.title))
+      .ilike('issuer', text(payload.issuer))
+    if (excludeId) query = query.neq('id', excludeId)
+    const { data } = await query.limit(1)
+    return data?.length ? 'A certificate with this title and issuer already exists.' : ''
+  }
+  if (table === 'testimonials') {
+    let query = supabase
+      .from('testimonials')
+      .select('id')
+      .ilike('name', text(payload.name))
+      .ilike('content', text(payload.content))
+    if (excludeId) query = query.neq('id', excludeId)
+    const { data } = await query.limit(1)
+    return data?.length ? 'This testimonial already exists.' : ''
+  }
+  return ''
+}
+
 export default async (req: Request, _context: Context) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders })
@@ -84,7 +249,7 @@ export default async (req: Request, _context: Context) => {
     const resource = parts[0] || ''
     const id = parts[1]
     const action = parts[2]
-    const supabase = getSupabase(bearer(req))
+    const supabase = getSupabase()
 
     if (resource === 'health' && req.method === 'GET') {
       return json({ status: 'ok' })
@@ -118,6 +283,74 @@ export default async (req: Request, _context: Context) => {
       const admin = await requireAdmin(req)
       if (admin instanceof Response) return admin
       return json({ id: admin.user.id, email: admin.user.email })
+    }
+
+    if (resource === 'auth' && id === 'password' && req.method === 'POST') {
+      const admin = await requireAdmin(req)
+      if (admin instanceof Response) return admin
+      const body = await readJson(req)
+      const currentPassword = String(body.current_password || '')
+      const newPassword = String(body.new_password || '')
+      if (newPassword.length < 8) return fail('New password must be at least 8 characters.')
+      if (currentPassword === newPassword) return fail('New password must be different from the current password.')
+      const email = admin.user.email || ''
+      const check = await getSupabase().auth.signInWithPassword({ email, password: currentPassword })
+      if (check.error) return fail('Current password is incorrect.', 401)
+      const token = bearer(req)
+      const response = await fetch(`${env('SUPABASE_URL')}/auth/v1/user`, {
+        method: 'PUT',
+        headers: {
+          apikey: env('SUPABASE_ANON_KEY'),
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ password: newPassword, current_password: currentPassword }),
+      })
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { msg?: string; error_description?: string }
+        return fail(payload.msg || payload.error_description || 'Could not update password.', 400)
+      }
+      return json({ ok: true })
+    }
+
+    if (resource === 'auth' && id === 'forgot' && req.method === 'POST') {
+      const body = await readJson(req)
+      const email = text(body.email)
+      if (!email) return fail('Email is required.')
+      const origin = req.headers.get('origin') || new URL(req.url).origin
+      await getSupabase().auth.resetPasswordForEmail(email, { redirectTo: `${origin}/admin` })
+      return json({ ok: true })
+    }
+
+    if (resource === 'auth' && id === 'recover' && req.method === 'POST') {
+      const body = await readJson(req)
+      const accessToken = String(body.access_token || '')
+      const newPassword = String(body.new_password || '')
+      if (!accessToken) return fail('Recovery session is missing.', 401)
+      if (newPassword.length < 8) return fail('New password must be at least 8 characters.')
+      const recoveryClient = getSupabase(accessToken)
+      const { data: userData, error: userError } = await recoveryClient.auth.getUser(accessToken)
+      if (userError || !userData.user) return fail('Recovery session is invalid or expired.', 401)
+      const { data: admin } = await recoveryClient
+        .from('admin_users')
+        .select('user_id')
+        .eq('user_id', userData.user.id)
+        .maybeSingle()
+      if (!admin) return fail('This account is not an admin.', 403)
+      const response = await fetch(`${env('SUPABASE_URL')}/auth/v1/user`, {
+        method: 'PUT',
+        headers: {
+          apikey: env('SUPABASE_ANON_KEY'),
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ password: newPassword }),
+      })
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { msg?: string; error_description?: string }
+        return fail(payload.msg || payload.error_description || 'Could not reset password.', 400)
+      }
+      return json({ ok: true })
     }
 
     if (resource === 'profile' && req.method === 'GET') {
@@ -155,6 +388,13 @@ export default async (req: Request, _context: Context) => {
       return json(data || [])
     }
 
+    if (resource === 'experiences' && id === 'summary' && req.method === 'GET') {
+      const { data, error } = await supabase.rpc('total_work_experience')
+      if (error) return fail(error.message, 500)
+      const summary = Array.isArray(data) ? data[0] : data
+      return json(summary || { as_of: null, years: 0, months: 0, days: 0, label: '0+ Years' })
+    }
+
     if (resource === 'experiences' && req.method === 'GET' && !id) {
       const { data, error } = await supabase.from('experiences').select('*').order('sort_order')
       if (error) return fail(error.message, 500)
@@ -188,30 +428,58 @@ export default async (req: Request, _context: Context) => {
       return json(data || [])
     }
 
-    if (resource === 'testimonials' && req.method === 'POST' && !id) {
-      const body = await readJson(req)
-      const { error } = await supabase.from('testimonials').insert({
-        name: String(body.name || ''),
-        title: String(body.title || ''),
-        company: String(body.company || ''),
-        content: String(body.content || ''),
-        rating: Number(body.rating || 5),
-        avatar_url: String(body.avatar_url || ''),
-        status: 'pending',
+    if (resource === 'testimonials' && id === 'avatar' && req.method === 'POST') {
+      const form = await req.formData()
+      const file = form.get('file')
+      if (!(file instanceof File)) return fail('Image file is required.')
+      const ext = TESTIMONIAL_IMAGE_TYPES[file.type]
+      if (!ext) return fail('Please upload a PNG, JPG, or WebP image.')
+      if (file.size > 2 * 1024 * 1024) return fail('Image must be 2 MB or smaller.')
+      const path = `testimonials/testimonials_${Date.now()}.${ext}`
+      const buffer = Buffer.from(await file.arrayBuffer())
+      const { error } = await supabase.storage.from('uploads').upload(path, buffer, {
+        contentType: file.type,
+        upsert: false,
       })
       if (error) return fail(error.message, 500)
+      const { data } = supabase.storage.from('uploads').getPublicUrl(path)
+      return json({ url: data.publicUrl })
+    }
+
+    if (resource === 'testimonials' && req.method === 'POST' && !id) {
+      const body = await readJson(req)
+      const avatarUrl = text(body.avatar_url)
+      if (!isStoredTestimonialAvatar(avatarUrl)) return fail('Testimonial image must be uploaded with the form.')
+      const payload = {
+        name: text(body.name),
+        title: text(body.title),
+        company: text(body.company),
+        content: text(body.content),
+        rating: Number(body.rating || 5),
+        avatar_url: avatarUrl,
+        status: 'pending',
+      }
+      if (!payload.name || !payload.content) return fail('Name and testimonial text are required.')
+      const duplicate = await duplicateMessage(supabase, 'testimonials', payload)
+      if (duplicate) return fail(duplicate, 409)
+      const { error } = await supabase.from('testimonials').insert(payload)
+      if (error?.code === '23505') return fail('This testimonial already exists.', 409)
+      if (error) return dbFail(error)
       return json({ ok: true }, 201)
     }
 
     if (resource === 'contacts' && req.method === 'POST' && !id) {
       const body = await readJson(req)
-      const { error } = await supabase.from('contacts').insert({
-        name: String(body.name || ''),
-        email: String(body.email || ''),
-        subject: String(body.subject || ''),
-        message: String(body.message || ''),
-      })
-      if (error) return fail(error.message, 500)
+      const payload = {
+        name: text(body.name),
+        email: text(body.email),
+        subject: text(body.subject),
+        message: text(body.message),
+      }
+      if (!payload.name || !payload.email || !payload.message) return fail('Name, email, and message are required.')
+      const { error } = await supabase.from('contacts').insert(payload)
+      if (error?.code === '23505') return fail('This message was already sent.', 409)
+      if (error) return dbFail(error)
       return json({ ok: true }, 201)
     }
 
@@ -253,9 +521,15 @@ export default async (req: Request, _context: Context) => {
 
       if (resource === 'testimonials' && id && action === 'status' && req.method === 'PUT') {
         const body = await readJson(req)
+        const status = String(body.status || 'pending')
+        if (status === 'rejected') {
+          const { error } = await admin.supabase.from('testimonials').delete().eq('id', id)
+          if (error) return fail(error.message, 500)
+          return json({ ok: true })
+        }
         const { data, error } = await admin.supabase
           .from('testimonials')
-          .update({ status: String(body.status || 'pending') })
+          .update({ status })
           .eq('id', id)
           .select('*')
           .single()
@@ -281,17 +555,18 @@ export default async (req: Request, _context: Context) => {
       }
 
       const table = resource
-      if (req.method === 'POST' && !id) {
+      if ((req.method === 'POST' && !id) || (req.method === 'PUT' && id)) {
         const body = await readJson(req)
-        const { data, error } = await admin.supabase.from(table).insert(body).select('*').single()
-        if (error) return fail(error.message, 500)
-        return json(data, 201)
-      }
-      if (req.method === 'PUT' && id) {
-        const body = await readJson(req)
-        const { data, error } = await admin.supabase.from(table).update(body).eq('id', id).select('*').single()
-        if (error) return fail(error.message, 500)
-        return json(data)
+        const payload = sanitizeRecord(table, body)
+        const duplicate = await duplicateMessage(admin.supabase, table, payload, req.method === 'PUT' ? id : undefined)
+        if (duplicate) return fail(duplicate, 409)
+        const query =
+          req.method === 'POST'
+            ? admin.supabase.from(table).insert(payload).select('*').single()
+            : admin.supabase.from(table).update(payload).eq('id', id).select('*').single()
+        const { data, error } = await query
+        if (error) return dbFail(error)
+        return json(data, req.method === 'POST' ? 201 : 200)
       }
       if (req.method === 'DELETE' && id) {
         const { error } = await admin.supabase.from(table).delete().eq('id', id)

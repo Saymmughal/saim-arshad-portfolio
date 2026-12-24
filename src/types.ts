@@ -37,6 +37,14 @@ export type Project = {
   sort_order: number
 }
 
+export type ExperienceSummary = {
+  as_of: string | null
+  years: number
+  months: number
+  days: number
+  label: string
+}
+
 export type Experience = {
   id: string
   type: 'work' | 'education'
