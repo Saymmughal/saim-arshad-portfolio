@@ -10,16 +10,16 @@ import {
   MapPin,
   Menu,
   Phone,
-  Star,
   X,
 } from 'lucide-react'
 import { GithubIcon, InstagramIcon, WhatsappIcon } from '../components/BrandIcons'
+import Avatar from '../components/Avatar'
+import { StarDisplay, StarRating } from '../components/StarRating'
 import ThemeToggle from '../components/ThemeToggle'
 import { api, formatMonthYear } from '../lib/api'
+import { beginRequest, endRequest } from '../lib/loading'
 import { calculateExperienceLabel } from '../lib/experience'
 import type { Certificate, Experience, Profile, Project, Skill, Testimonial } from '../types'
-
-const DEFAULT_AVATAR = '/default-avatar.svg'
 
 const NAV = [
   { id: 'home', label: 'Home' },
@@ -60,67 +60,196 @@ function Reveal({ children, className = '', delay = 0 }: { children: ReactNode; 
   )
 }
 
-function StarRating({
-  value,
-  onChange,
-}: {
-  value: number
-  onChange: (rating: number) => void
-}) {
-  const [hover, setHover] = useState(0)
-  const shown = hover || value
-
-  return (
-    <div>
-      <p className="mb-2 text-sm text-subtle">Rating</p>
-      <div className="flex items-center gap-1" role="radiogroup" aria-label="Rating">
-        {[1, 2, 3, 4, 5].map((star) => {
-          const filled = star <= shown
-          return (
-            <button
-              key={star}
-              type="button"
-              role="radio"
-              aria-checked={value === star}
-              aria-label={`${star} star${star === 1 ? '' : 's'}`}
-              onMouseEnter={() => setHover(star)}
-              onMouseLeave={() => setHover(0)}
-              onFocus={() => setHover(star)}
-              onBlur={() => setHover(0)}
-              onClick={() => onChange(star)}
-              className="rounded p-1 text-primary-600 transition hover:scale-110"
-            >
-              <Star size={26} fill={filled ? 'currentColor' : 'none'} className={filled ? 'text-primary-600' : 'text-subtle'} />
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
+const fieldClass = 'w-full rounded-lg border border-line bg-muted px-3 py-2 text-ink outline-none transition focus:border-primary-600'
 
 function telHref(phone: string) {
   return `tel:${phone.replace(/[^\d+]/g, '')}`
+}
+
+function isEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+}
+
+const MAX_TESTIMONIAL_WORDS = 250
+
+function wordCount(value: string) {
+  const trimmed = value.trim()
+  return trimmed ? trimmed.split(/\s+/).length : 0
+}
+
+function clampWords(value: string, max: number) {
+  const words = value.match(/\S+/g) || []
+  if (words.length <= max) return value
+  let seen = 0
+  const pattern = /\S+/g
+  let match = pattern.exec(value)
+  while (match) {
+    seen += 1
+    if (seen === max) return value.slice(0, match.index + match[0].length)
+    match = pattern.exec(value)
+  }
+  return value
+}
+
+function Field({
+  label,
+  required,
+  error,
+  children,
+}: {
+  label: string
+  required?: boolean
+  error?: string
+  children: ReactNode
+}) {
+  return (
+    <label className="block">
+      <span className="mb-1 block text-sm font-medium text-ink">
+        {label}
+        {required ? <span className="text-primary-600"> *</span> : <span className="font-normal text-subtle"> (optional)</span>}
+      </span>
+      {children}
+      {error ? <span className="mt-1 block text-sm text-primary-500">{error}</span> : null}
+    </label>
+  )
 }
 
 function mapsHref(location: string) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`
 }
 
+function CertificateCard({ item }: { item: Certificate }) {
+  return (
+    <article className="flex h-[360px] flex-col overflow-hidden rounded-xl border border-line bg-surface sm:h-[380px]">
+      <div className="h-48 w-full shrink-0 bg-muted sm:h-52">
+        {item.image_url ? (
+          <img
+            src={item.image_url}
+            alt={item.title}
+            className="h-full w-full object-cover"
+            onError={(event) => {
+              event.currentTarget.style.display = 'none'
+            }}
+          />
+        ) : null}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col p-5">
+        <h3 className="font-bold">{item.title}</h3>
+        <p className="text-sm text-subtle">{item.issuer}</p>
+        <p className="text-sm text-subtle">{formatMonthYear(item.issue_date)}</p>
+        {item.credential_url && (
+          <a href={item.credential_url} className="mt-auto inline-flex items-center gap-1 pt-3 text-sm text-primary-600" target="_blank" rel="noreferrer">
+            Verify Certificate <ExternalLink size={14} />
+          </a>
+        )}
+      </div>
+    </article>
+  )
+}
+
+function CertificateCarousel({ items }: { items: Certificate[] }) {
+  const [index, setIndex] = useState(0)
+  const [hovered, setHovered] = useState(false)
+  const [pressed, setPressed] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const reduceMotion = useReducedMotion()
+  const paused = hovered || pressed || focused
+  const canRotate = items.length > 1 && !reduceMotion
+
+  useEffect(() => {
+    setIndex(0)
+  }, [items])
+
+  useEffect(() => {
+    if (!canRotate || paused) return
+    const timer = window.setInterval(() => {
+      setIndex((current) => (current + 1) % items.length)
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [canRotate, paused, items.length])
+
+  if (!items.length) return null
+
+  const current = items[Math.min(index, items.length - 1)]
+  const goTo = (next: number) => {
+    setIndex((next + items.length) % items.length)
+  }
+
+  return (
+    <div
+      className="mx-auto mt-10 max-w-2xl"
+      aria-roledescription="carousel"
+      aria-label="Certificates"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setPressed(false)
+      }}
+      onPointerDown={() => setPressed(true)}
+      onPointerUp={() => setPressed(false)}
+      onPointerCancel={() => setPressed(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false)
+      }}
+    >
+      <div className="relative h-[360px] sm:h-[380px]">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={current.id}
+            initial={reduceMotion ? false : { opacity: 0, x: 28 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduceMotion ? undefined : { opacity: 0, x: -28 }}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+          >
+            <CertificateCard item={current} />
+          </motion.div>
+        </AnimatePresence>
+      </div>
+      {items.length > 1 && (
+        <div className="mt-4 flex items-center justify-center gap-3">
+          <button
+            type="button"
+            aria-label="Previous certificate"
+            onClick={() => goTo(index - 1)}
+            className="flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-canvas text-ink transition hover:border-primary-600"
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <div className="flex items-center gap-2" role="tablist" aria-label="Certificate slides">
+            {items.map((item, itemIndex) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={itemIndex === index}
+                aria-label={`Show certificate ${item.title}`}
+                onClick={() => goTo(itemIndex)}
+                className={`h-2.5 rounded-full transition ${itemIndex === index ? 'w-6 bg-primary-600' : 'w-2.5 bg-chip'}`}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-label="Next certificate"
+            onClick={() => goTo(index + 1)}
+            className="flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-canvas text-ink transition hover:border-primary-600"
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function TestimonialCard({ item }: { item: Testimonial }) {
   return (
-    <article className="flex min-h-[240px] flex-col rounded-xl border border-line bg-canvas p-5 sm:p-6">
+    <article className="flex h-[280px] flex-col rounded-xl border border-line bg-canvas p-5 sm:h-[300px] sm:p-6">
       <StarDisplay rating={item.rating} />
-      <p className="text-subtle">{item.content}</p>
+      <p className="min-h-0 flex-1 overflow-y-auto pr-1 text-subtle">{item.content}</p>
       <div className="mt-auto flex items-center gap-3 pt-4">
-        <img
-          src={item.avatar_url || DEFAULT_AVATAR}
-          alt={item.name}
-          className="h-10 w-10 rounded-full object-cover"
-          onError={(event) => {
-            event.currentTarget.src = DEFAULT_AVATAR
-          }}
-        />
+        <Avatar src={item.avatar_url} name={item.name} className="h-10 w-10 rounded-full object-cover" />
         <div className="min-w-0">
           <p className="font-semibold">{item.name}</p>
           <p className="text-sm text-subtle">{item.title} · {item.company}</p>
@@ -147,7 +276,7 @@ function TestimonialCarousel({ items }: { items: Testimonial[] }) {
     if (!canRotate || paused) return
     const timer = window.setInterval(() => {
       setIndex((current) => (current + 1) % items.length)
-    }, 3000)
+    }, 1500)
     return () => window.clearInterval(timer)
   }, [canRotate, paused, items.length])
 
@@ -176,7 +305,7 @@ function TestimonialCarousel({ items }: { items: Testimonial[] }) {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false)
       }}
     >
-      <div className="relative">
+      <div className="relative h-[280px] sm:h-[300px]">
         <AnimatePresence mode="wait">
           <motion.div
             key={current.id}
@@ -226,21 +355,6 @@ function TestimonialCarousel({ items }: { items: Testimonial[] }) {
   )
 }
 
-function StarDisplay({ rating }: { rating: number }) {
-  return (
-    <div className="mb-3 flex gap-1 text-primary-600" aria-label={`${rating} out of 5 stars`}>
-      {[1, 2, 3, 4, 5].map((star) => (
-        <Star
-          key={star}
-          size={16}
-          fill={star <= rating ? 'currentColor' : 'none'}
-          className={star <= rating ? 'text-primary-600' : 'text-subtle'}
-        />
-      ))}
-    </div>
-  )
-}
-
 export default function HomePage() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [active, setActive] = useState('home')
@@ -261,6 +375,11 @@ export default function HomePage() {
   const [testimonialSending, setTestimonialSending] = useState(false)
   const [contactError, setContactError] = useState('')
   const [testimonialError, setTestimonialError] = useState('')
+  const [contactErrors, setContactErrors] = useState<Record<string, string>>({})
+  const [testimonialErrors, setTestimonialErrors] = useState<Record<string, string>>({})
+  const [downloadingCv, setDownloadingCv] = useState(false)
+  const [cvError, setCvError] = useState('')
+  const [testimonialContent, setTestimonialContent] = useState('')
   const [testimonialImage, setTestimonialImage] = useState<File | null>(null)
   const [testimonialPreview, setTestimonialPreview] = useState('')
   const testimonialImageInput = useRef<HTMLInputElement>(null)
@@ -334,6 +453,35 @@ export default function HomePage() {
     setMenuOpen(false)
   }
 
+  const downloadCv = async () => {
+    if (downloadingCv) return
+    setDownloadingCv(true)
+    setCvError('')
+    beginRequest()
+    try {
+      const response = await fetch('/api/cv')
+      if (!response.ok) throw new Error('Resume could not be downloaded.')
+      const blob = await response.blob()
+      const disposition = response.headers.get('content-disposition') || ''
+      const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+      const plain = disposition.match(/filename="([^"]+)"/i)?.[1]
+      const filename = decodeURIComponent(encoded || plain || 'Resume.pdf')
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch {
+      setCvError('Resume could not be downloaded.')
+    } finally {
+      endRequest()
+      setDownloadingCv(false)
+    }
+  }
+
   const visibleProjects = useMemo(
     () => (filter === 'featured' ? projects.filter((item) => item.featured) : projects),
     [filter, projects],
@@ -348,20 +496,34 @@ export default function HomePage() {
     event.preventDefault()
     const formEl = event.currentTarget
     const form = new FormData(formEl)
-    setContactSending(true)
+    const name = String(form.get('name') || '').trim()
+    const email = String(form.get('email') || '').trim()
+    const subject = String(form.get('subject') || '').trim()
+    const message = String(form.get('message') || '').trim()
+    const nextErrors: Record<string, string> = {}
+    if (!name) nextErrors.name = 'Please enter your name.'
+    if (!email) nextErrors.email = 'Please enter your email.'
+    else if (!isEmail(email)) nextErrors.email = 'Please enter a valid email address.'
+    if (!message) nextErrors.message = 'Please enter your message.'
+    setContactErrors(nextErrors)
     setContactError('')
-    const { error } = await api.submitContact({
-      name: String(form.get('name') || ''),
-      email: String(form.get('email') || ''),
-      subject: String(form.get('subject') || ''),
-      message: String(form.get('message') || ''),
-    })
+    setContactSent(false)
+    if (Object.keys(nextErrors).length) {
+      const first = formEl.querySelector<HTMLElement>('[aria-invalid="true"]') || formEl.querySelector<HTMLElement>(`[name="${Object.keys(nextErrors)[0]}"]`)
+      first?.focus()
+      return
+    }
+    setContactSending(true)
+    const { error } = await api.submitContact({ name, email, subject, message })
     setContactSending(false)
     if (error) {
-      setContactError(error.message)
+      setContactError(error.message === 'Name, email, and message are required.'
+        ? 'Please fill in your name, email, and message.'
+        : error.message)
       return
     }
     setContactSent(true)
+    setContactErrors({})
     formEl.reset()
   }
 
@@ -369,8 +531,27 @@ export default function HomePage() {
     event.preventDefault()
     const formEl = event.currentTarget
     const form = new FormData(formEl)
-    setTestimonialSending(true)
+    const name = String(form.get('name') || '').trim()
+    const title = String(form.get('title') || '').trim()
+    const company = String(form.get('company') || '').trim()
+    const email = String(form.get('email') || '').trim()
+    const content = testimonialContent.trim()
+    const nextErrors: Record<string, string> = {}
+    if (!name) nextErrors.name = 'Please enter your name.'
+    if (!title) nextErrors.title = 'Please enter your title.'
+    if (!company) nextErrors.company = 'Please enter your company.'
+    if (!email) nextErrors.email = 'Please enter your email.'
+    else if (!isEmail(email)) nextErrors.email = 'Please enter a valid email address.'
+    if (!content) nextErrors.content = 'Please share your experience.'
+    else if (wordCount(content) > MAX_TESTIMONIAL_WORDS) nextErrors.content = 'Your experience must be 250 words or fewer.'
+    setTestimonialErrors(nextErrors)
     setTestimonialError('')
+    setTestimonialSent(false)
+    if (Object.keys(nextErrors).length) {
+      formEl.querySelector<HTMLElement>(`[name="${Object.keys(nextErrors)[0]}"]`)?.focus()
+      return
+    }
+    setTestimonialSending(true)
     let avatarUrl = ''
     if (testimonialImage) {
       const uploaded = await api.uploadTestimonialImage(testimonialImage)
@@ -382,19 +563,31 @@ export default function HomePage() {
       avatarUrl = uploaded.data.url
     }
     const { error } = await api.submitTestimonial({
-      name: String(form.get('name') || ''),
-      title: String(form.get('title') || ''),
-      company: String(form.get('company') || ''),
-      content: String(form.get('content') || ''),
+      name,
+      title,
+      company,
+      email,
+      content,
       rating: testimonialRating,
       avatar_url: avatarUrl,
     })
     setTestimonialSending(false)
     if (error) {
+      if (error.message === 'A testimonial with this email already exists.') {
+        setTestimonialErrors({ email: error.message })
+        formEl.querySelector<HTMLElement>('[name="email"]')?.focus()
+        return
+      }
+      if (error.message === 'Please enter a valid email address.' || error.message === 'Name, title, company, email, and testimonial text are required.') {
+        setTestimonialErrors({ email: error.message === 'Please enter a valid email address.' ? error.message : 'Please enter your email.' })
+        return
+      }
       setTestimonialError(error.message)
       return
     }
     setTestimonialSent(true)
+    setTestimonialErrors({})
+    setTestimonialContent('')
     setTestimonialRating(5)
     setTestimonialImage(null)
     setTestimonialPreview('')
@@ -413,7 +606,7 @@ export default function HomePage() {
   return (
     <div className="min-h-screen overflow-x-hidden bg-canvas text-ink">
       <header className="fixed left-0 right-0 top-0 z-50 border-b border-primary-600 bg-canvas/90 backdrop-blur-sm">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="page-gutter">
           <div className="flex h-14 items-center justify-between sm:h-16">
             <button type="button" onClick={() => scrollTo('home')} className="cursor-pointer">
               {profile?.avatar_url ? (
@@ -472,20 +665,22 @@ export default function HomePage() {
       </header>
 
       <section id="home" className="flex items-center bg-gradient-to-b from-surface to-canvas pt-20 sm:pt-24">
-        <div className="container mx-auto grid items-center gap-8 px-4 py-8 sm:gap-10 sm:py-10 lg:grid-cols-2 lg:gap-12 lg:py-12">
+        <div className="page-gutter grid items-center gap-8 py-8 sm:gap-10 sm:py-10 lg:grid-cols-2 lg:gap-12 lg:py-12">
           <motion.div initial={{ opacity: 0, x: -40 }} animate={{ opacity: 1, x: 0 }} className="order-2 text-center lg:order-1 lg:text-left">
             <p className="mb-2 text-lg font-medium text-primary-600">Hello, I'm</p>
             <h1 className="mb-3 text-3xl font-bold sm:text-4xl lg:text-5xl">{profile?.name}</h1>
             <p className="mb-8 text-lg text-subtle">{profile?.title}</p>
             <div className="flex flex-col gap-3 sm:flex-row sm:justify-center lg:justify-start">
-              <a
-                href={profile?.cv_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary-600 px-6 py-3 font-semibold text-white hover:bg-primary-700"
-              >
-                <Download size={18} /> Download CV
-              </a>
+              {profile?.cv_url ? (
+                <button
+                  type="button"
+                  onClick={() => void downloadCv()}
+                  disabled={downloadingCv}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary-600 px-6 py-3 font-semibold text-white hover:bg-primary-700 disabled:cursor-wait disabled:opacity-80"
+                >
+                  <Download size={18} /> {downloadingCv ? 'Preparing CV...' : 'Download CV'}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => scrollTo('contact')}
@@ -494,6 +689,7 @@ export default function HomePage() {
                 Let's Talk
               </button>
             </div>
+            {cvError ? <p className="mt-3 text-sm text-primary-600">{cvError}</p> : null}
             <div className="mt-8 flex flex-wrap justify-center gap-3 lg:justify-start">
               <SocialIcon href={profile?.github_url} label="GitHub"><GithubIcon /></SocialIcon>
               <SocialIcon href={profile?.linkedin_url} label="LinkedIn"><span className="text-sm font-bold">in</span></SocialIcon>
@@ -509,13 +705,10 @@ export default function HomePage() {
           <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="order-1 flex justify-center lg:order-2">
             <div className="relative flex h-56 w-56 items-center justify-center sm:h-80 sm:w-80 lg:h-[22rem] lg:w-[22rem]">
               <div className="absolute inset-0 rounded-full border border-dashed border-primary-600/50" />
-              <img
-                src={profile?.avatar_url || DEFAULT_AVATAR}
-                alt={profile?.name}
+              <Avatar
+                src={profile?.avatar_url}
+                name={profile?.name || 'Profile'}
                 className="relative h-[86%] w-[86%] rounded-full bg-muted object-cover object-top"
-                onError={(event) => {
-                  event.currentTarget.src = DEFAULT_AVATAR
-                }}
               />
             </div>
           </motion.div>
@@ -523,7 +716,7 @@ export default function HomePage() {
       </section>
 
       <section id="about" className="bg-surface py-14 md:py-16">
-        <div className="container mx-auto px-4">
+        <div className="page-gutter">
           <Reveal>
           <h2 className="text-center text-3xl font-bold">About Me</h2>
           <p className="mx-auto mt-3 max-w-2xl text-center text-subtle">
@@ -576,7 +769,7 @@ export default function HomePage() {
       </section>
 
       <section id="portfolio" className="py-14 md:py-16">
-        <div className="container mx-auto px-4">
+        <div className="page-gutter">
           <Reveal>
           <h2 className="text-center text-3xl font-bold">My Portfolio</h2>
           <p className="mx-auto mt-3 max-w-2xl text-center text-subtle">
@@ -626,7 +819,7 @@ export default function HomePage() {
       </section>
 
       <section id="experience" className="bg-surface py-14 md:py-16">
-        <div className="container mx-auto px-4">
+        <div className="page-gutter">
           <Reveal>
           <h2 className="text-center text-3xl font-bold">Experience & Education</h2>
           <p className="mt-3 text-center text-subtle">My professional journey and educational background.</p>
@@ -665,54 +858,38 @@ export default function HomePage() {
       </section>
 
       <section id="certificates" className="py-14 md:py-16">
-        <div className="container mx-auto px-4">
+        <div className="page-gutter">
           <Reveal>
           <h2 className="text-center text-3xl font-bold">Certificates</h2>
           </Reveal>
-          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {certificates.map((item) => (
-              <motion.div key={item.id} initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} className="flex h-full flex-col overflow-hidden rounded-xl border border-line bg-surface">
-                <div className="h-44 w-full bg-muted">
-                  {item.image_url ? (
-                    <img
-                      src={item.image_url}
-                      alt={item.title}
-                      className="h-44 w-full object-cover"
-                      onError={(event) => {
-                        event.currentTarget.style.display = 'none'
-                      }}
-                    />
-                  ) : null}
-                </div>
-                <div className="flex flex-1 flex-col p-5">
-                  <h3 className="font-bold">{item.title}</h3>
-                  <p className="text-sm text-subtle">{item.issuer}</p>
-                  <p className="text-sm text-subtle">{formatMonthYear(item.issue_date)}</p>
-                  {item.credential_url && (
-                    <a href={item.credential_url} className="mt-auto inline-flex items-center gap-1 pt-3 text-sm text-primary-600" target="_blank" rel="noreferrer">
-                      Verify Certificate <ExternalLink size={14} />
-                    </a>
-                  )}
-                </div>
-              </motion.div>
-            ))}
-          </div>
+          <CertificateCarousel items={certificates} />
         </div>
       </section>
 
       <section id="testimonials" className="bg-surface py-14 md:py-16">
-        <div className="container mx-auto px-4">
+        <div className="page-gutter">
           <Reveal>
           <h2 className="text-center text-3xl font-bold">Testimonials</h2>
           </Reveal>
           <TestimonialCarousel items={testimonials} />
-          <form onSubmit={onTestimonial} className="mx-auto mt-10 max-w-2xl space-y-3 rounded-xl border border-line bg-canvas p-4 sm:p-6">
+          <form noValidate onSubmit={onTestimonial} className="mx-auto mt-10 max-w-2xl space-y-3 rounded-xl border border-line bg-canvas p-4 sm:p-6">
             <h3 className="text-lg font-bold">Share Your Experience</h3>
+            <p className="text-sm text-subtle">Required fields are marked with *</p>
             {testimonialSent && <p className="text-sm text-emerald-600">Thanks! Your testimonial is pending review.</p>}
             {testimonialError && <p className="text-sm text-primary-500">{testimonialError}</p>}
-            <input name="name" required placeholder="Name" className="w-full rounded-lg bg-muted px-3 py-2 text-ink" />
-            <input name="title" placeholder="Title" className="w-full rounded-lg bg-muted px-3 py-2 text-ink" />
-            <input name="company" placeholder="Company" className="w-full rounded-lg bg-muted px-3 py-2 text-ink" />
+            <Field label="Name" required error={testimonialErrors.name}>
+              <input name="name" placeholder="Name" aria-invalid={Boolean(testimonialErrors.name)} aria-required="true" className={`${fieldClass} ${testimonialErrors.name ? 'field-invalid' : ''}`} onChange={() => setTestimonialErrors((current) => ({ ...current, name: '' }))} />
+            </Field>
+            <Field label="Title" required error={testimonialErrors.title}>
+              <input name="title" placeholder="Title" aria-invalid={Boolean(testimonialErrors.title)} aria-required="true" className={`${fieldClass} ${testimonialErrors.title ? 'field-invalid' : ''}`} onChange={() => setTestimonialErrors((current) => ({ ...current, title: '' }))} />
+            </Field>
+            <Field label="Company" required error={testimonialErrors.company}>
+              <input name="company" placeholder="Company" aria-invalid={Boolean(testimonialErrors.company)} aria-required="true" className={`${fieldClass} ${testimonialErrors.company ? 'field-invalid' : ''}`} onChange={() => setTestimonialErrors((current) => ({ ...current, company: '' }))} />
+            </Field>
+            <Field label="Email" required error={testimonialErrors.email}>
+              <input name="email" type="email" placeholder="Email" autoComplete="email" aria-invalid={Boolean(testimonialErrors.email)} aria-required="true" className={`${fieldClass} ${testimonialErrors.email ? 'field-invalid' : ''}`} onChange={() => setTestimonialErrors((current) => ({ ...current, email: '' }))} />
+              <span className="mt-1 block text-xs text-subtle">Used only to keep one testimonial per person. It is not shown on the website.</span>
+            </Field>
             <div className="rounded-lg bg-muted px-3 py-3">
               <input
                 ref={testimonialImageInput}
@@ -736,7 +913,7 @@ export default function HomePage() {
                   className="inline-flex items-center gap-2 rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink transition hover:border-primary-600"
                 >
                   <ImagePlus size={16} className="text-primary-600" />
-                  {testimonialImage ? 'Change image' : 'Select image'}
+                  {testimonialImage ? 'Change image' : 'Select Your Image'}
                 </button>
                 <span className="text-sm text-subtle">{testimonialImage ? testimonialImage.name : 'Optional'}</span>
                 {testimonialImage && (
@@ -765,7 +942,10 @@ export default function HomePage() {
               )}
             </div>
             <StarRating value={testimonialRating} onChange={setTestimonialRating} />
-            <textarea name="content" required placeholder="Your Experience" className="h-28 w-full rounded-lg bg-muted px-3 py-2 text-ink" />
+            <Field label="Your Experience" required error={testimonialErrors.content}>
+              <textarea name="content" value={testimonialContent} placeholder="Your Experience" aria-invalid={Boolean(testimonialErrors.content)} aria-required="true" className={`${fieldClass} h-28 ${testimonialErrors.content ? 'field-invalid' : ''}`} onChange={(event) => { setTestimonialContent(clampWords(event.target.value, MAX_TESTIMONIAL_WORDS)); setTestimonialErrors((current) => ({ ...current, content: '' })) }} />
+              <span className={`mt-1 block text-right text-xs ${wordCount(testimonialContent) > MAX_TESTIMONIAL_WORDS ? 'text-primary-500' : 'text-subtle'}`}>{wordCount(testimonialContent)} / {MAX_TESTIMONIAL_WORDS} words</span>
+            </Field>
             <button type="submit" disabled={testimonialSending} className="rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white disabled:opacity-50">
               {testimonialSending ? 'Submitting...' : 'Submit Testimonial'}
             </button>
@@ -774,7 +954,7 @@ export default function HomePage() {
       </section>
 
       <section id="contact" className="py-14 md:py-16">
-        <div className="container mx-auto grid gap-10 px-4 lg:grid-cols-2">
+        <div className="page-gutter grid gap-10 lg:grid-cols-2">
           <div>
             <Reveal>
             <h2 className="text-3xl font-bold">Let's Connect</h2>
@@ -800,13 +980,22 @@ export default function HomePage() {
               )}
             </div>
           </div>
-          <form onSubmit={onContact} className="space-y-3 rounded-xl border border-line bg-surface p-4 sm:p-6">
+          <form noValidate onSubmit={onContact} className="space-y-3 rounded-xl border border-line bg-surface p-4 sm:p-6">
+            <p className="text-sm text-subtle">Required fields are marked with *</p>
             {contactSent && <p className="text-sm text-emerald-600">Message sent successfully!</p>}
             {contactError && <p className="text-sm text-primary-500">{contactError}</p>}
-            <input name="name" required placeholder="Your name" className="w-full rounded-lg bg-muted px-3 py-2 text-ink" />
-            <input name="email" type="email" required placeholder="Your email" className="w-full rounded-lg bg-muted px-3 py-2 text-ink" />
-            <input name="subject" placeholder="Subject" className="w-full rounded-lg bg-muted px-3 py-2 text-ink" />
-            <textarea name="message" required placeholder="Message" className="h-32 w-full rounded-lg bg-muted px-3 py-2 text-ink" />
+            <Field label="Your name" required error={contactErrors.name}>
+              <input name="name" placeholder="Your name" aria-invalid={Boolean(contactErrors.name)} aria-required="true" className={`${fieldClass} ${contactErrors.name ? 'field-invalid' : ''}`} onChange={() => setContactErrors((current) => ({ ...current, name: '' }))} />
+            </Field>
+            <Field label="Your email" required error={contactErrors.email}>
+              <input name="email" type="email" placeholder="Your email" aria-invalid={Boolean(contactErrors.email)} aria-required="true" className={`${fieldClass} ${contactErrors.email ? 'field-invalid' : ''}`} onChange={() => setContactErrors((current) => ({ ...current, email: '' }))} />
+            </Field>
+            <Field label="Subject">
+              <input name="subject" placeholder="Subject" className={fieldClass} />
+            </Field>
+            <Field label="Message" required error={contactErrors.message}>
+              <textarea name="message" placeholder="Message" aria-invalid={Boolean(contactErrors.message)} aria-required="true" className={`${fieldClass} h-32 ${contactErrors.message ? 'field-invalid' : ''}`} onChange={() => setContactErrors((current) => ({ ...current, message: '' }))} />
+            </Field>
             <button type="submit" disabled={contactSending} className="rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white disabled:opacity-50">
               {contactSending ? 'Sending...' : 'Send Message'}
             </button>
@@ -815,7 +1004,9 @@ export default function HomePage() {
       </section>
 
       <footer className="border-t border-line py-8 text-center text-sm text-subtle">
-        © {new Date().getFullYear()} {profile?.name}. Committed to building reliable, high-quality mobile experiences.
+        <div className="page-gutter">
+          © {new Date().getFullYear()} {profile?.name}. Committed to building reliable, high-quality mobile experiences.
+        </div>
       </footer>
     </div>
   )

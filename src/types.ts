@@ -8,6 +8,7 @@ export type Profile = {
   location: string
   avatar_url: string
   cv_url: string
+  cv_name: string
   linkedin_url: string
   github_url: string
   facebook_url: string
@@ -78,6 +79,7 @@ export type Testimonial = {
   rating: number
   avatar_url: string
   status: 'pending' | 'approved' | 'rejected'
+  email?: string
   created_at?: string
 }
 

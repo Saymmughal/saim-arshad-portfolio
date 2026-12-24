@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Award,
@@ -17,10 +17,14 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Eye,
+  FileText,
   Upload,
   UserRound,
   X,
 } from 'lucide-react'
+import Avatar from '../components/Avatar'
+import { StarDisplay, StarRating } from '../components/StarRating'
 import ThemeToggle from '../components/ThemeToggle'
 import { api } from '../lib/api'
 import type {
@@ -56,6 +60,7 @@ const emptyProfile: Profile = {
   location: '',
   avatar_url: '',
   cv_url: '',
+  cv_name: '',
   linkedin_url: '',
   github_url: '',
   facebook_url: '',
@@ -96,6 +101,37 @@ function dateInput(value?: string | null) {
   return value ? String(value).slice(0, 10) : ''
 }
 
+function scrollAdminEditor(node: HTMLElement | null) {
+  if (!node) return
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  node.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+  const field = node.querySelector<HTMLElement>('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), textarea, select')
+  field?.focus({ preventScroll: true })
+}
+
+function resumeFileName(profile: Pick<Profile, 'cv_url' | 'cv_name'>) {
+  if (!profile.cv_url) return 'Upload resume file in pdf'
+  const stored = profile.cv_name?.trim()
+  if (stored) return stored
+  const fromUrl = decodeURIComponent(profile.cv_url.split('/').pop()?.split('?')[0] || '')
+  if (/\.(pdf|docx?)$/i.test(fromUrl)) return fromUrl
+  return 'Resume.pdf'
+}
+
+function clampAdminWords(value: string, max = 250) {
+  const words = value.match(/\S+/g) || []
+  if (words.length <= max) return value
+  let seen = 0
+  const pattern = /\S+/g
+  let match = pattern.exec(value)
+  while (match) {
+    seen += 1
+    if (seen === max) return value.slice(0, match.index + match[0].length)
+    match = pattern.exec(value)
+  }
+  return value
+}
+
 export default function AdminPage() {
   const [token, setToken] = useState(localStorage.getItem('auth_token'))
   const [email, setEmail] = useState('')
@@ -119,6 +155,7 @@ export default function AdminPage() {
   const [editingExperience, setEditingExperience] = useState<Experience | null>(null)
   const [editingCertificate, setEditingCertificate] = useState<Certificate | null>(null)
   const [editingTestimonial, setEditingTestimonial] = useState<Testimonial | null>(null)
+  const testimonialEditorRef = useRef<HTMLDivElement>(null)
 
   const userEmail = useMemo(() => {
     try {
@@ -152,6 +189,18 @@ export default function AdminPage() {
     if (te.data) setTestimonials(te.data)
     if (co.data) setContacts(co.data)
   }
+
+  useEffect(() => {
+    if (tab !== 'profile' || !profile.cv_url || profile.cv_name) return
+    void api.getProfile().then(({ data }) => {
+      if (data?.cv_name) setProfile(data)
+    })
+  }, [tab, profile.cv_url, profile.cv_name])
+
+  useEffect(() => {
+    if (!editingTestimonial) return
+    scrollAdminEditor(testimonialEditorRef.current)
+  }, [editingTestimonial])
 
   useEffect(() => {
     if (!token) return
@@ -255,7 +304,7 @@ export default function AdminPage() {
   return (
     <div className="min-h-screen bg-canvas text-ink lg:flex">
       <aside className="border-b border-line bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-72 lg:flex-col lg:border-b-0 lg:border-r">
-        <div className="flex items-center gap-3 px-4 py-5">
+        <div className="admin-gutter flex items-center gap-3 py-5">
           <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary-600 text-white shadow-lg shadow-primary-600/25">
             <Shield size={20} />
           </div>
@@ -264,7 +313,7 @@ export default function AdminPage() {
             <p className="truncate text-xs text-subtle">{userEmail}</p>
           </div>
         </div>
-        <nav className="flex gap-2 overflow-x-auto px-4 pb-4 lg:flex-1 lg:flex-col lg:overflow-y-auto lg:pb-0">
+        <nav className="admin-gutter flex gap-2 overflow-x-auto pb-4 lg:flex-1 lg:flex-col lg:overflow-y-auto lg:pb-0">
           {TABS.map((item) => {
             const Icon = item.icon
             const active = tab === item.id
@@ -283,7 +332,7 @@ export default function AdminPage() {
             )
           })}
         </nav>
-        <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-4">
+        <div className="admin-gutter flex flex-wrap items-center gap-2 border-t border-line py-4">
           <ThemeToggle />
           <Link to="/" className={ghostBtn}>
             <ExternalLink size={16} />
@@ -295,7 +344,7 @@ export default function AdminPage() {
           </button>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
+      <main className="admin-gutter min-w-0 flex-1 py-4 sm:py-6 lg:py-8">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary-600">Portfolio admin</p>
@@ -328,8 +377,16 @@ export default function AdminPage() {
             }}
             onUpload={async (file, field) => {
               const { data, error } = await api.uploadFile(file, field === 'avatar_url' ? 'avatar' : 'cv')
-              if (data?.url) setProfile((prev) => ({ ...prev, [field]: data.url }))
-              if (error) flash(error.message)
+              if (error || !data?.url) {
+                flash(error?.message || 'Upload failed')
+                return
+              }
+              const next = field === 'cv_url'
+                ? { ...profile, cv_url: data.url, cv_name: file.name }
+                : { ...profile, avatar_url: data.url }
+              setProfile(next)
+              const saved = await api.updateProfile(next)
+              flash(saved.error ? saved.error.message : field === 'avatar_url' ? 'Profile picture updated' : 'Resume uploaded')
             }}
           />
         )}
@@ -514,6 +571,7 @@ export default function AdminPage() {
         {tab === 'testimonials' && (
           <div className="space-y-4">
             {editingTestimonial && (
+              <div ref={testimonialEditorRef} className="scroll-mt-4">
               <TestimonialForm
                 key={editingTestimonial.id}
                 initial={editingTestimonial}
@@ -529,19 +587,24 @@ export default function AdminPage() {
                   flash('Testimonial updated')
                 }}
               />
+              </div>
             )}
             {testimonials.length === 0 && <EmptyState text="No testimonials yet." />}
             <div className="grid gap-3">
               {testimonials.map((item) => (
                 <article key={item.id} className="rounded-2xl border border-line bg-surface p-4 transition hover:border-primary-600/40 sm:p-5">
                   <div className="flex items-start gap-3">
-                    <img src={item.avatar_url || '/default-avatar.svg'} alt={item.name} className="h-12 w-12 rounded-full object-cover" onError={(event) => { event.currentTarget.src = '/default-avatar.svg' }} />
+                    <Avatar src={item.avatar_url} name={item.name} className="h-12 w-12 rounded-full object-cover" />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-semibold">{item.name}</p>
                         <StatusPill status={item.status} />
                       </div>
                       <p className="mt-1 text-sm text-subtle">{item.title}{item.company ? ` · ${item.company}` : ''}</p>
+                      <p className="mt-1 text-sm text-subtle">{item.email || 'No email on file'}</p>
+                      <div className="mt-2">
+                        <StarDisplay rating={item.rating} />
+                      </div>
                       <p className="mt-2 text-sm leading-6 text-subtle">{item.content}</p>
                     </div>
                   </div>
@@ -690,7 +753,7 @@ function FilePicker({
           }}
         />
       </label>
-      <span className="text-sm text-subtle">{fileName || 'No file selected'}</span>
+      {fileName ? <span className="text-sm text-subtle">{fileName}</span> : null}
     </div>
   )
 }
@@ -711,9 +774,17 @@ function CrudList<T extends { id: string }>({
   form: ReactNode
 }) {
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [editScroll, setEditScroll] = useState(0)
+  const formRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!editScroll) return
+    scrollAdminEditor(formRef.current)
+  }, [editScroll])
+
   return (
     <div className="space-y-5">
-      <div className={panelClass}>
+      <div ref={formRef} className={`${panelClass} scroll-mt-4`}>
         <h3 className="mb-4 text-lg font-bold">{title} details</h3>
         {form}
       </div>
@@ -723,7 +794,16 @@ function CrudList<T extends { id: string }>({
           <div key={item.id} className="flex flex-col gap-3 rounded-2xl border border-line bg-surface px-4 py-3 transition hover:border-primary-600/40 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 break-words">{render(item)}</div>
             <div className="flex shrink-0 gap-2">
-              <button type="button" className={ghostBtn} onClick={() => onEdit(item)}><Pencil size={15} />Edit</button>
+              <button
+                type="button"
+                className={ghostBtn}
+                onClick={() => {
+                  onEdit(item)
+                  setEditScroll((value) => value + 1)
+                }}
+              >
+                <Pencil size={15} />Edit
+              </button>
               <button
                 type="button"
                 disabled={busyId === item.id}
@@ -757,6 +837,19 @@ function ProfileForm({
   onUpload: (file: File, field: 'avatar_url' | 'cv_url') => Promise<void>
 }) {
   const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState<'avatar_url' | 'cv_url' | ''>('')
+  const [viewingResume, setViewingResume] = useState(false)
+  const resumeName = resumeFileName(profile)
+  const resumeViewUrl = '/api/cv?view=1'
+
+  useEffect(() => {
+    if (!viewingResume) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setViewingResume(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [viewingResume])
   const field = (key: keyof Profile, label: string) => (
     <label className="block text-sm font-medium">
       {label}
@@ -769,16 +862,26 @@ function ProfileForm({
   )
   return (
     <div className={`${panelClass} max-w-3xl space-y-4`}>
-      <div className="flex items-center gap-4">
-        <img
-          src={profile.avatar_url || '/default-avatar.svg'}
-          alt={profile.name || 'Profile'}
-          className="h-16 w-16 rounded-2xl object-cover"
-          onError={(event) => { event.currentTarget.src = '/default-avatar.svg' }}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+        <Avatar
+          src={profile.avatar_url}
+          name={profile.name || 'Profile'}
+          className="h-24 w-24 rounded-2xl object-cover"
         />
-        <div>
+        <div className="min-w-0">
           <h3 className="text-lg font-bold">Profile details</h3>
           <p className="text-sm text-subtle">These fields appear on the public portfolio.</p>
+          <div className="mt-3">
+            <FilePicker
+              label={uploading === 'avatar_url' ? 'Uploading...' : 'Change photo'}
+              accept="image/png,image/jpeg,image/webp"
+              disabled={Boolean(uploading)}
+              onFile={(file) => {
+                setUploading('avatar_url')
+                void onUpload(file, 'avatar_url').finally(() => setUploading(''))
+              }}
+            />
+          </div>
         </div>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -795,9 +898,86 @@ function ProfileForm({
         {field('location', 'Location')}
         {field('whatsapp_url', 'WhatsApp Number')}
       </div>
-      {field('avatar_url', 'Profile Picture')}
-      <FilePicker label="Upload profile picture" accept="image/*" onFile={(file) => void onUpload(file, 'avatar_url')} />
-      {field('cv_url', 'CV/Resume Link')}
+      <div className="rounded-2xl border border-line bg-canvas p-4">
+        <div className="flex items-start gap-4">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary-600/10 text-primary-600">
+            <FileText size={22} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">Resume</p>
+            <p className="break-words text-sm text-subtle">{resumeName}</p>
+          </div>
+        </div>
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+            {profile.cv_url ? (
+              <button
+                type="button"
+                onClick={() => setViewingResume(true)}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-primary-600 hover:text-primary-600"
+              >
+                <Eye size={16} />
+                View resume
+              </button>
+            ) : null}
+            <label className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-primary-600 hover:text-primary-600 ${uploading ? 'pointer-events-none opacity-50' : ''}`}>
+              <Upload size={16} />
+              {uploading === 'cv_url' ? 'Uploading...' : profile.cv_url ? 'Replace PDF' : 'Upload PDF'}
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                disabled={Boolean(uploading)}
+                className="sr-only"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (!file) return
+                  if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+                    window.alert('Please upload a PDF resume.')
+                    return
+                  }
+                  setUploading('cv_url')
+                  void onUpload(file, 'cv_url').finally(() => setUploading(''))
+                }}
+              />
+            </label>
+        </div>
+      </div>
+      {viewingResume && profile.cv_url ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setViewingResume(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="resume-preview-title"
+            className="flex h-[min(90vh,860px)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <p id="resume-preview-title" className="font-semibold">Resume preview</p>
+                <p className="truncate text-sm text-subtle" title={resumeName}>{resumeName}</p>
+              </div>
+              <a
+                href={resumeViewUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl border border-line px-3 py-2 text-sm font-semibold text-ink transition hover:border-primary-600 hover:text-primary-600"
+              >
+                <ExternalLink size={16} />
+                Open
+              </a>
+              <button
+                type="button"
+                onClick={() => setViewingResume(false)}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line text-ink transition hover:border-primary-600 hover:text-primary-600"
+                aria-label="Close resume preview"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <iframe title={resumeName} src={resumeViewUrl} className="min-h-0 flex-1 bg-canvas" />
+          </div>
+        </div>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
         {field('linkedin_url', 'LinkedIn')}
         {field('github_url', 'GitHub')}
@@ -1077,22 +1257,46 @@ function TestimonialForm({
   const [name, setName] = useState(initial.name)
   const [title, setTitle] = useState(initial.title)
   const [company, setCompany] = useState(initial.company)
+  const [email, setEmail] = useState(initial.email || '')
   const [content, setContent] = useState(initial.content)
   const [rating, setRating] = useState(initial.rating)
+  const [error, setError] = useState('')
+  const words = content.trim() ? content.trim().split(/\s+/).length : 0
   return (
     <form
       className={`${panelClass} grid gap-3`}
       onSubmit={(e) => {
         e.preventDefault()
-        void onSave({ name, title, company, content, rating, avatar_url: initial.avatar_url, status: initial.status })
+        const nextEmail = email.trim()
+        if (!nextEmail) {
+          setError('Please enter an email address.')
+          return
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+          setError('Please enter a valid email address.')
+          return
+        }
+        if (words > 250) {
+          setError('Your experience must be 250 words or fewer.')
+          return
+        }
+        if (rating < 1 || rating > 5) {
+          setError('Please choose a rating from 1 to 5 stars.')
+          return
+        }
+        setError('')
+        void onSave({ name, title, company, email: nextEmail, content, rating, avatar_url: initial.avatar_url, status: initial.status })
       }}
     >
       <h3 className="text-lg font-bold">Edit testimonial</h3>
       <input value={name} onChange={(e) => setName(e.target.value)} required className={bareInputClass} />
       <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className={bareInputClass} />
       <input value={company} onChange={(e) => setCompany(e.target.value)} placeholder="Company" className={bareInputClass} />
-      <textarea value={content} onChange={(e) => setContent(e.target.value)} required className={`${bareInputClass} h-24`} />
-      <input value={rating} onChange={(e) => setRating(Number(e.target.value))} type="number" min={1} max={5} className={bareInputClass} />
+      <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" placeholder="Email" required className={bareInputClass} />
+      <textarea value={content} onChange={(e) => setContent(clampAdminWords(e.target.value))} required className={`${bareInputClass} h-24`} />
+      <p className={`text-right text-xs ${words > 250 ? 'text-primary-500' : 'text-subtle'}`}>{words} / 250 words</p>
+      {error && <p className="text-sm text-primary-500">{error}</p>}
+      <StarRating value={rating} onChange={setRating} />
       <div className="flex gap-2">
         <button className={primaryBtn}>Update Testimonial</button>
         <button type="button" onClick={onCancel} className={ghostBtn}>Cancel</button>

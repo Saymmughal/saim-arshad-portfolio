@@ -33,6 +33,14 @@ function text(value: unknown) {
   return String(value || '').trim()
 }
 
+function isEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254
+}
+
+function normalizedEmail(value: unknown) {
+  return text(value).toLowerCase()
+}
+
 const TESTIMONIAL_IMAGE_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -179,6 +187,7 @@ function sanitizeRecord(table: string, body: Json): Json {
       content: text(body.content),
       rating: Number(body.rating || 5),
       avatar_url: text(body.avatar_url),
+      email: normalizedEmail(body.email),
       status: text(body.status) || 'pending',
     }
   }
@@ -226,14 +235,12 @@ async function duplicateMessage(
     return data?.length ? 'A certificate with this title and issuer already exists.' : ''
   }
   if (table === 'testimonials') {
-    let query = supabase
-      .from('testimonials')
-      .select('id')
-      .ilike('name', text(payload.name))
-      .ilike('content', text(payload.content))
+    const email = normalizedEmail(payload.email)
+    if (!email) return ''
+    let query = supabase.from('testimonials').select('id').ilike('email', email)
     if (excludeId) query = query.neq('id', excludeId)
     const { data } = await query.limit(1)
-    return data?.length ? 'This testimonial already exists.' : ''
+    return data?.length ? 'A testimonial with this email already exists.' : ''
   }
   return ''
 }
@@ -359,6 +366,39 @@ export default async (req: Request, _context: Context) => {
       return json(data)
     }
 
+    if (resource === 'cv' && req.method === 'GET') {
+      const { data, error } = await supabase.from('profile').select('name, cv_url, cv_name').limit(1).maybeSingle()
+      if (error) return fail(error.message, 500)
+      const cvUrl = text(data?.cv_url)
+      if (!cvUrl) return fail('Resume is not available.', 404)
+      const drive = cvUrl.match(/drive\.google\.com\/file\/d\/([^/]+)/)
+      const source = drive ? `https://drive.google.com/uc?export=download&id=${drive[1]}` : cvUrl
+      const file = await fetch(source)
+      if (!file.ok) return fail('Resume could not be downloaded.', 502)
+      const bytes = await file.arrayBuffer()
+      const type = file.headers.get('content-type') || 'application/octet-stream'
+      if (type.includes('text/html')) return fail('Resume could not be downloaded.', 502)
+      const signature = new Uint8Array(bytes.slice(0, 4))
+      const isPdf = signature[0] === 0x25 && signature[1] === 0x50 && signature[2] === 0x44 && signature[3] === 0x46
+      const storedName = text(data?.cv_name)
+      const fromUrl = decodeURIComponent(cvUrl.split('/').pop()?.split('?')[0] || '')
+      const filename = /\.pdf$/i.test(storedName)
+        ? storedName
+        : /\.pdf$/i.test(fromUrl)
+          ? fromUrl
+          : `${text(data?.name).replace(/\s+/g, '-') || 'Resume'}-CV.pdf`
+      const inline = url.searchParams.get('view') === '1'
+      const safeName = filename.replace(/"/g, '').replace(/[\r\n]/g, '')
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': isPdf ? 'application/pdf' : type,
+          'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`,
+        },
+      })
+    }
+
     if (resource === 'profile' && req.method === 'PUT') {
       const admin = await requireAdmin(req)
       if (admin instanceof Response) return admin
@@ -410,7 +450,7 @@ export default async (req: Request, _context: Context) => {
     if (resource === 'testimonials' && req.method === 'GET' && !id) {
       const { data, error } = await supabase
         .from('testimonials')
-        .select('*')
+        .select('id, name, title, company, content, rating, avatar_url, status, created_at')
         .eq('status', 'approved')
         .order('created_at', { ascending: false })
       if (error) return fail(error.message, 500)
@@ -454,16 +494,19 @@ export default async (req: Request, _context: Context) => {
         name: text(body.name),
         title: text(body.title),
         company: text(body.company),
+        email: normalizedEmail(body.email),
         content: text(body.content),
         rating: Number(body.rating || 5),
         avatar_url: avatarUrl,
         status: 'pending',
       }
-      if (!payload.name || !payload.content) return fail('Name and testimonial text are required.')
-      const duplicate = await duplicateMessage(supabase, 'testimonials', payload)
-      if (duplicate) return fail(duplicate, 409)
+      if (!payload.name || !payload.title || !payload.company || !payload.email || !payload.content) {
+        return fail('Name, title, company, email, and testimonial text are required.')
+      }
+      if (!isEmail(payload.email)) return fail('Please enter a valid email address.')
+      if (payload.content.trim().split(/\s+/).length > 250) return fail('Your experience must be 250 words or fewer.')
       const { error } = await supabase.from('testimonials').insert(payload)
-      if (error?.code === '23505') return fail('This testimonial already exists.', 409)
+      if (error?.code === '23505') return fail('A testimonial with this email already exists.', 409)
       if (error) return dbFail(error)
       return json({ ok: true }, 201)
     }
@@ -542,6 +585,19 @@ export default async (req: Request, _context: Context) => {
         const file = form.get('file')
         const folder = String(form.get('folder') || 'uploads')
         if (!(file instanceof File)) return fail('File is required.')
+        if (folder === 'avatar') {
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+            return fail('Please upload a PNG, JPG, or WebP image.')
+          }
+          if (file.size > 5 * 1024 * 1024) return fail('Profile picture must be 5 MB or smaller.')
+        }
+        if (folder === 'cv') {
+          const extName = file.name.split('.').pop()?.toLowerCase() || ''
+          if (file.type !== 'application/pdf' && extName !== 'pdf') {
+            return fail('Please upload a PDF resume.')
+          }
+          if (file.size > 10 * 1024 * 1024) return fail('Resume must be 10 MB or smaller.')
+        }
         const ext = file.name.split('.').pop() || 'bin'
         const path = `${folder}/${folder}_${Date.now()}.${ext}`
         const buffer = Buffer.from(await file.arrayBuffer())
@@ -558,6 +614,16 @@ export default async (req: Request, _context: Context) => {
       if ((req.method === 'POST' && !id) || (req.method === 'PUT' && id)) {
         const body = await readJson(req)
         const payload = sanitizeRecord(table, body)
+        if (table === 'testimonials') {
+          if (!text(payload.name) || !text(payload.title) || !text(payload.company) || !text(payload.content)) {
+            return fail('Name, title, company, and testimonial text are required.')
+          }
+          if (!normalizedEmail(payload.email)) return fail('Please enter an email address.')
+          if (!isEmail(normalizedEmail(payload.email))) return fail('Please enter a valid email address.')
+          if (text(payload.content).split(/\s+/).filter(Boolean).length > 250) {
+            return fail('Your experience must be 250 words or fewer.')
+          }
+        }
         const duplicate = await duplicateMessage(admin.supabase, table, payload, req.method === 'PUT' ? id : undefined)
         if (duplicate) return fail(duplicate, 409)
         const query =
@@ -565,6 +631,7 @@ export default async (req: Request, _context: Context) => {
             ? admin.supabase.from(table).insert(payload).select('*').single()
             : admin.supabase.from(table).update(payload).eq('id', id).select('*').single()
         const { data, error } = await query
+        if (error?.code === '23505' && table === 'testimonials') return fail('A testimonial with this email already exists.', 409)
         if (error) return dbFail(error)
         return json(data, req.method === 'POST' ? 201 : 200)
       }
